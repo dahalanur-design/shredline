@@ -50,9 +50,6 @@
       <p id="loginMsg" role="alert" class="min-h-5 text-sm font-medium text-red-600"></p>
       <button id="loginBtn" class="btn-dark w-full">Log in</button>
     </form>
-    <p id="demoHint" class="mt-5 text-center text-xs text-stone-400" hidden>
-      Demo mode. Usernames: admin, staff1 to staff4<br>Temporary password: ChangeMe123
-    </p>
   </div>
 </section>
 
@@ -67,9 +64,6 @@
     <span id="roleBadge" class="rounded-full px-3 py-1 text-xs font-bold uppercase"></span>
     <button id="logout" class="rounded-lg border border-white/30 px-3 py-1.5 text-xs font-semibold">Log out</button>
   </header>
-  <p id="demoBar" class="bg-amber-100 px-4 py-2 text-center text-xs font-medium text-amber-900" hidden>
-    Demo mode: data stays on this device only. Add your Supabase keys to share it.
-  </p>
 
   <div class="md:flex">
     <nav class="fixed inset-x-0 bottom-0 z-10 flex border-t border-stone-200 bg-white md:sticky md:top-16 md:h-[calc(100vh-4rem)] md:w-56 md:flex-col md:gap-1 md:border-t-0 md:border-r md:p-3" style="padding-bottom:env(safe-area-inset-bottom)">
@@ -85,12 +79,12 @@
       <section id="tab-inventory">
         <div id="stats" class="mb-3 grid grid-cols-3 gap-2"></div>
         <div class="mb-3 flex flex-col gap-2 sm:flex-row">
-          <input id="search" type="search" placeholder="Search name, SKU or category">
+          <input id="search" type="search" placeholder="Search name, colour, size">
           <select id="category" class="sm:max-w-48" aria-label="Category"></select>
           <select id="stockFilter" class="sm:max-w-40" aria-label="Stock level">
             <option value="">All stock</option><option value="low">Low or out</option>
           </select>
-          <button id="addProduct" class="btn-dark shrink-0" data-perm="add">+ Add product</button>
+          <button id="addProduct" class="btn-dark shrink-0" data-perm="add">+ Add stock</button>
         </div>
         <div id="products" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3"></div>
       </section>
@@ -161,143 +155,44 @@
 <div id="toast" role="status" class="pointer-events-none fixed inset-x-4 bottom-24 z-40 mx-auto max-w-sm rounded-xl bg-ink px-4 py-3 text-center text-sm font-medium text-white shadow-lg md:bottom-6" hidden></div>
 
 <script>
+
 /* ================= PASTE YOUR KEYS HERE ================= */
 const SUPABASE_URL = "https://vgphdxnjxhbtubbgdhjy.supabase.co";
 const SUPABASE_KEY = "sb_publishable_8VtiVEI18GX8raM4GBqoEA_0nhsqi5r";
 const CURRENCY = "";   // e.g. "Rs " or "$"
 /* ======================================================== */
 
-const DEMO = !/^https?:\/\//.test(SUPABASE_URL) || SUPABASE_KEY.startsWith("YOUR_");
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const money = n => CURRENCY + Number(n).toLocaleString(undefined, {maximumFractionDigits: 2});
+const money = n => CURRENCY + (Number(n) + 0).toLocaleString(undefined, {maximumFractionDigits: 2});
+const PERMS = [["sell","Record used / sold"],["restock","Restock items"],["add","Add new products"],["edit","Edit product details"],
+  ["seeprice","See prices"],["price","Change prices"],["delete","Delete products"],["history","View everyone's activity"],["records","Edit or delete history and sales"]];
+const SIZES = ["S","M","L","XL","XXL","3XL","28","30","32","34","36"];
+const COLORS = ["Black","White","Grey","Olive","Beige","Brown","Navy","Blue","Red","Green"];
+const WORDS = {add: "Added product", restock: "Restocked", stock_out: "Sold / used", edit: "Edited", delete: "Deleted"};
+const STOCKY = ["add","restock","stock_out"];
 
 let db = null, channel = null;
-let token = "", state = null, tab = "inventory", logLimit = 1;
+let token = "", state = null, tab = "inventory";
 let report = null, reportKey = "", shown = {sales: 200, history: 200};
 let session = 0, seq = 0, applied = 0, busy = false, lastJson = "";
-
-/* ---------------- DEMO BACKEND (mirrors the SQL rules) ---------------- */
-const DEMO_KEY = "shredline-demo-v2";
-const PERMS = [["sell","Record used / sold"],["restock","Restock items"],["add","Add new products"],["edit","Edit product details"],
-  ["seeprice","See prices"],["price","Change prices"],["delete","Delete products"],["history","View everyone's activity"]];
-const DEFAULT_PERMS = ["sell","seeprice"];
-let memory = null;
-const demoSessions = new Map();
-const TEMP = "ChangeMe123";
-const strong = (pw, username) => pw.length >= 8 && pw.length <= 72 && /[A-Za-z]/.test(pw) && /\d/.test(pw)
-  && pw !== TEMP && pw.toLowerCase() !== username.toLowerCase();
-const RULE = "Use 8 to 72 characters with letters and numbers, not your username or the temporary password.";
-function demoRead() {
-  try { const s = localStorage.getItem(DEMO_KEY); if (s) return JSON.parse(s); } catch {}
-  if (memory) return memory;
-  const item = (name, sku, category, quantity, threshold, unit_price) =>
-    ({id: crypto.randomUUID?.() || String(Math.random()), name, sku, category, quantity, threshold, unit_price});
-  return {
-    users: [["Admin","admin","admin"],["Staff 1","staff1","staff"],["Staff 2","staff2","staff"],["Staff 3","staff3","staff"],["Staff 4","staff4","staff"]]
-      .map(([name, username, role], i) => ({id: i + 1, name, username, role, password: TEMP, must: true, perms: DEFAULT_PERMS})),
-    products: [item("Cargo Pants Black M","CP-BLK-M","Pants",24,5,2200),
-               item("Cargo Pants Olive L","CP-OLV-L","Pants",3,5,2200),
-               item("Oversized Tee White","TEE-WHT","T-Shirts",0,8,900)],
-    logs: []
-  };
-}
-function demoWrite(d) { memory = d; try { localStorage.setItem(DEMO_KEY, JSON.stringify(d)); } catch {} }
-
-function demoApi(tok, action, data) {
-  const d = demoRead();
-  let me;
-  if (action === "login") {
-    me = d.users.find(u => u.username === data.username.trim().toLowerCase() && u.password === data.password);
-    if (!me) return {error: "Wrong username or password."};
-    tok = String(Math.random()); demoSessions.set(tok, {id: me.id, password: me.password});
-  } else {
-    const s = demoSessions.get(tok);
-    me = s && d.users.find(u => u.id === s.id && u.password === s.password);
-    if (!me) return {error: "Please log in again.", auth: true};
-  }
-  if (action === "logout") { demoSessions.delete(tok); return {}; }
-  const admin = me.role === "admin";
-  const fail = m => { throw new Error(m); };
-  const may = k => admin || (me.perms || DEFAULT_PERMS).includes(k);
-  const need = k => may(k) || fail("You do not have permission to do that.");
-  const needAdmin = () => admin || fail("Only the Admin can do that.");
-  const find = id => d.products.find(x => x.id === id) || fail("That product no longer exists.");
-  const whole = (v, label) => (Number.isInteger(v) && v >= 0 && v <= 1000000) ? v : fail(label + " must be a whole number, 0 or more.");
-  const log = (act, x, change, note = "") => d.logs.unshift({id: Date.now() + Math.random(), user_id: me.id, user_name: me.name,
-    action: act, product_name: x.name, quantity_change: change, quantity_after: act === "delete" ? 0 : x.quantity, note, sku: x.sku, product_id: x.id,
-    unit_price: act === "stock_out" ? x.unit_price : null, created_at: new Date().toISOString()});
-  const details = () => {
-    const old = action === "edit" ? find(data.id) : null;
-    const keep = old && !may("edit"), keepPrice = old && !may("price");
-    const x = {name: keep ? old.name : data.name.trim(), sku: keep ? old.sku : data.sku.trim(),
-               category: keep ? old.category : data.category.trim(),
-               threshold: keep ? old.threshold : whole(data.threshold, "Low-stock threshold"),
-               unit_price: keepPrice ? old.unit_price : data.unit_price};
-    if (!x.name) fail("Enter a product name.");
-    if (!(x.unit_price >= 0)) fail("Price must be 0 or more.");
-    if (x.sku && d.products.some(o => o.id !== data.id && o.sku.toLowerCase() === x.sku.toLowerCase())) fail("That SKU is already used.");
-    return x;
-  };
-
-  if (me.must && !["login","load","password"].includes(action)) fail("Change your temporary password first.");
-  if (action === "password") {
-    if (data.current !== me.password) fail("Current password is wrong.");
-    if (!strong(data.next, me.username)) fail(RULE);
-    me.password = data.next; me.must = false; demoSessions.set(tok, {id: me.id, password: me.password}); }
-  if (action === "add") { need("add"); const x = {id: crypto.randomUUID?.() || String(Math.random()), ...details(), quantity: whole(data.quantity, "Quantity")}; d.products.push(x); log("add", x, x.quantity); }
-  if (action === "edit") { if (!may("edit")) need("price"); const x = find(data.id); const n = details();
-    const note = Object.keys(n).filter(k => String(n[k]) !== String(x[k])).map(k => `${k}: ${x[k]} → ${n[k]}`).join(", ");
-    Object.assign(x, n); if (note) log("edit", x, 0, note); }
-  if (action === "move") { const x = find(data.id); const delta = data.delta;
-    if (!Number.isInteger(delta) || !delta || Math.abs(delta) > 1000000) fail("Enter a whole quantity, 1 or more.");
-    need(delta > 0 ? "restock" : "sell");
-    if (x.quantity + delta < 0) fail(`Not enough stock. Only ${x.quantity} left.`);
-    x.quantity += delta; log(delta > 0 ? "restock" : "stock_out", x, delta); }
-  if (action === "delete") { need("delete"); const x = find(data.id); d.products = d.products.filter(o => o !== x); log("delete", x, -x.quantity); }
-  if (action === "user") { needAdmin(); const u = d.users.find(o => o.id === data.id) || fail("User not found.");
-    const name = data.name.trim() || fail("Enter a name.");
-    const username = data.username.trim().toLowerCase();
-    if (!/^[a-z0-9._-]{3,30}$/.test(username)) fail("Username: 3 to 30 letters, numbers, dots, dashes or underscores.");
-    if (d.users.some(o => o !== u && o.username === username)) fail("That username is taken.");
-    if (data.password) {
-      if (u === me) fail("Use Change my password for your own account.");
-      if (!strong(data.password, username)) fail(RULE);
-      u.password = data.password; u.must = true; }
-    u.name = name; u.username = username;
-    if (u.role === "staff") u.perms = PERMS.map(p => p[0]).filter(k => (data.perms || []).includes(k)); }
-  if (!["load","login"].includes(action)) demoWrite(d);
-
-  const see = may("seeprice") || may("price");
-  const hidePrice = l => see ? l : {...l, note: (l.note || "").replace(/(, )?unit_price: .*$/, "")};
-  return {
-    token: action === "login" ? tok : undefined,
-    user: {id: me.id, name: me.name, username: me.username, role: me.role, must_change: me.must, perms: me.perms || DEFAULT_PERMS},
-    products: me.must ? [] : [...d.products].sort((a, b) => a.name.localeCompare(b.name)).map(({unit_price, ...p}) => see ? {...p, unit_price} : p),
-    logs: me.must ? [] : d.logs.filter(l => may("history") || l.user_id === me.id).slice(0, data.limit || 100).map(hidePrice),
-    users: admin && !me.must ? d.users.map(({id, name, username, role, perms}) => ({id, name, username, role, perms: perms || DEFAULT_PERMS})) : []
-  };
-}
+let photos = {}, photoBusy = false;
 
 /* ---------------- API ---------------- */
-async function api(action, data = {}) {
-  const payload = {...data, limit: logLimit};
-  let res;
-  if (DEMO) res = demoApi(token, action, payload);
-  else {
-    if (!db) throw new Error("Could not load the database library. Check your internet and reload.");
-    const {data: out, error} = await db.rpc("sl_api", {p_token: token, p_action: action, p_data: payload});
-    if (error) throw new Error(/fetch/i.test(error.message) ? "No connection. Check the Activity Log before trying again." : error.message);
-    res = out;
-  }
-  if (res.error) { const e = new Error(res.error); e.auth = !!res.auth; throw e; }
-  return res;
+async function rpc(fn, args) {
+  if (!db) throw new Error("Could not load the database library. Check your internet and reload.");
+  const {data, error} = await db.rpc(fn, args);
+  if (error) throw new Error(/fetch/i.test(error.message) ? "No connection. Check History before trying again." : error.message);
+  if (data.error) { const e = new Error(data.error); e.auth = !!data.auth; throw e; }
+  return data;
 }
+const api = (action, data = {}) => rpc("sl_api", {p_token: token, p_action: action, p_data: {...data, limit: 1}});
+const extra = (action, data = {}) => rpc("sl_extra", {p_token: token, p_action: action, p_data: data});
 
-async function sync(action = "load", data = {}) {
+async function sync() {
   const s = session, n = ++seq;
-  const res = await api(action, data);
-  if (s !== session || n < applied) return;          // logged out, or a newer reply already arrived
+  const res = await api("load");
+  if (s !== session || n < applied) return;
   applied = n;
   const json = JSON.stringify(res);
   if (json !== lastJson) { lastJson = json; state = res; render(); }
@@ -310,13 +205,17 @@ async function refresh() {
   catch (e) { if (e.auth) logout(e.message); else $("syncText").textContent = "Offline, retrying…"; }
 }
 
-async function write(action, data) {
+// Runs one or more changes, then reloads the screen and tells other devices.
+async function write(change) {
   if (busy) throw new Error("Still saving. Try again in a moment.");
   busy = true;
-  try {
-    await sync(action, data);
-    channel?.send({type: "broadcast", event: "changed", payload: {}});   // tells other devices to reload
-  } finally { busy = false; }
+  try { await change(); }
+  finally {
+    reportKey = "";
+    try { await sync(); if (state) render(); } catch {}
+    channel?.send({type: "broadcast", event: "changed", payload: {}});
+    busy = false;
+  }
 }
 
 /* ---------------- LOGIN ---------------- */
@@ -345,10 +244,10 @@ function hidePasswords() {
 
 function logout(message = "") {
   if (token) api("logout").catch(() => {});          // ends the session on the server too
-  session++; token = ""; state = null; lastJson = ""; forced = false;
+  session++; token = ""; state = null; lastJson = ""; forced = false; photos = {}; photoBusy = false;
   report = null; reportKey = ""; shown = {sales: 200, history: 200};
   stopLive(); hidePasswords();
-  $("modal").close(); $("modalBody").innerHTML = "";
+  $("modal").close(); $("modalBody").innerHTML = ""; $("modalBody").onchange = null;
   for (const id of ["products","logs","team","stats","totals","stockTable","salesTotals","salesList"]) $(id).innerHTML = "";
   $("salesPeriod").value = $("historyPeriod").value = "all";
   $("search").value = ""; $("stockFilter").value = ""; $("category").innerHTML = ""; $("password").value = "";
@@ -361,20 +260,38 @@ function startLive() {
   timer = setInterval(() => {
     if (Date.now() - lastActive > IDLE_MS) logout("Logged out after 15 minutes without activity.");
     else if (!document.hidden) refresh();
-  }, 15000);   // safety net
-  if (db) channel = db.channel("shredline-sync").on("broadcast", {event: "changed"}, refresh).subscribe();
+  }, 15000);
+  if (db) channel = db.channel("shredline-sync").on("broadcast", {event: "changed"}, async () => {
+    reportKey = ""; await refresh(); if (state) render(); }).subscribe();
 }
 function stopLive() {
   clearInterval(timer);
   if (channel) { db.removeChannel(channel); channel = null; }
 }
 
-/* ---------------- RENDER ---------------- */
+/* ---------------- HELPERS ---------------- */
 const isAdmin = () => state?.user.role === "admin";
 const can = k => isAdmin() || !!state?.user.perms.includes(k);
+const canSeePrice = () => can("seeprice") || can("price");
 const permText = list => PERMS.filter(p => list.includes(p[0])).map(p => p[1]).join(", ") || "View stock only";
 const level = p => p.quantity === 0 ? "out" : p.quantity < p.threshold ? "low" : "ok";
+const vName = v => [v.color, v.size].filter(Boolean).join(" · ") || "Standard";
+const total = (list, fn) => list.reduce((n, x) => n + fn(x), 0);
+const tile = (label, n, cls = "") => `<div class="card !p-3"><p class="text-xs text-stone-500">${label}</p><p class="text-xl font-bold ${cls}">${n}</p></div>`;
+const empty = text => `<p class="text-sm text-stone-500">${text}</p>`;
+const sizeRank = s => { const i = SIZES.indexOf(String(s).toUpperCase()); return i < 0 ? 99 : i; };
+function groups() {
+  const map = new Map();
+  for (const p of state.products) {
+    const k = p.name.toLowerCase();
+    if (!map.has(k)) map.set(k, {key: k, name: p.name, items: []});
+    map.get(k).items.push(p);
+  }
+  for (const g of map.values()) g.items.sort((a, b) => a.color.localeCompare(b.color) || sizeRank(a.size) - sizeRank(b.size) || a.size.localeCompare(b.size));
+  return [...map.values()];
+}
 
+/* ---------------- RENDER ---------------- */
 function render() {
   const u = state.user, admin = isAdmin();
   $("userName").textContent = u.name;
@@ -384,7 +301,7 @@ function render() {
   document.querySelectorAll("[data-perm]").forEach(el => el.hidden = !can(el.dataset.perm));
   document.querySelectorAll("[data-tab]").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
   for (const t of ["inventory","report","sales","history","settings"]) $("tab-" + t).hidden = t !== tab;
-  renderProducts(); renderReports();
+  renderProducts(); renderReports(); loadPhotos();
   if (["report","sales","history"].includes(tab) && reportKey !== lastJson) loadReport();
   $("profile").textContent = `${u.name} (@${u.username}) · ${admin ? "Admin: full access" : "Staff: " + permText(u.perms)}`;
   $("team").innerHTML = state.users.map(x => `<div class="flex items-center justify-between py-2">
@@ -393,90 +310,75 @@ function render() {
       <button class="btn-light" data-act="user" data-id="${x.id}">Edit</button></div>`).join("");
 }
 
-function renderProducts() {
-  const admin = isAdmin(), all = state.products;
-  const stat = (label, n, cls) => `<div class="card !p-3"><p class="text-xs text-stone-500">${label}</p><p class="text-2xl font-bold ${cls}">${n}</p></div>`;
-  $("stats").innerHTML = stat("Products", all.length, "")
-    + stat("Low stock", all.filter(p => level(p) === "low").length, "text-orange-600")
-    + stat("Out of stock", all.filter(p => level(p) === "out").length, "text-red-600");
+async function loadPhotos() {
+  const need = [...new Set(state.products.map(p => p.photo_id).filter(id => id && !(id in photos)))];
+  if (!need.length || photoBusy) return;
+  photoBusy = true;
+  const s = session;
+  try {
+    const res = await extra("photos", {ids: need.slice(0, 50)});
+    if (s === session) { need.slice(0, 50).forEach(id => photos[id] = res.photos[id] || ""); renderProducts(); }
+    photoBusy = false;
+    if (s === session) loadPhotos();
+  } catch { photoBusy = false; }
+}
+const picture = (id, cls) => photos[id] ? `<img src="${esc(photos[id])}" alt="" class="${cls} rounded-xl object-cover">`
+  : `<div class="${cls} flex items-center justify-center rounded-xl bg-stone-100 text-2xl">👕</div>`;
 
+function renderProducts() {
+  const all = state.products, list = groups();
+  $("stats").innerHTML = tile("Products", list.length)
+    + tile("Low stock", all.filter(p => level(p) === "low").length, "text-orange-600")
+    + tile("Out of stock", all.filter(p => level(p) === "out").length, "text-red-600");
   const cat = $("category").value;
   const cats = [...new Set(all.map(p => p.category).filter(Boolean))].sort();
   $("category").innerHTML = `<option value="">All categories</option>` + cats.map(c => `<option ${c === cat ? "selected" : ""}>${esc(c)}</option>`).join("");
-
   const q = $("search").value.trim().toLowerCase(), picked = $("category").value, only = $("stockFilter").value;
-  const list = all.filter(p => (!q || `${p.name} ${p.sku} ${p.category}`.toLowerCase().includes(q))
-    && (!picked || p.category === picked) && (!only || level(p) !== "ok"));
+  const found = list.filter(g => (!q || g.items.some(p => `${p.name} ${p.sku} ${p.category} ${p.color} ${p.size}`.toLowerCase().includes(q)))
+    && (!picked || g.items.some(p => p.category === picked)) && (!only || g.items.some(p => level(p) !== "ok")));
 
-  const styles = {out: "!border-red-400 !bg-red-50", low: "!border-orange-400 !bg-orange-50", ok: ""};
-  const badge = {out: `<span class="rounded-full bg-red-600 px-2 py-0.5 text-xs font-bold text-white">Out of stock</span>`,
-                 low: `<span class="rounded-full bg-orange-500 px-2 py-0.5 text-xs font-bold text-white">Low stock</span>`, ok: ""};
-  $("products").innerHTML = list.map(p => {
-    const l = level(p), b = (act, label, cls = "btn-light", off = false) =>
-      `<button class="${cls} flex-1" data-act="${act}" data-id="${esc(p.id)}" ${off ? "disabled" : ""}>${label}</button>`;
-    return `<article class="card ${styles[l]}">
-      <div class="flex items-start justify-between gap-3">
-        <div class="min-w-0">
-          <h3 class="font-bold break-words">${esc(p.name)}</h3>
-          <p class="text-xs text-stone-500">${esc([p.sku, p.category].filter(Boolean).join(" · "))}</p>
-          <p class="my-1 text-sm">${p.unit_price == null ? "" : money(p.unit_price)}</p>${badge[l]}
+  const chip = {out: "border-red-400 bg-red-50 text-red-700", low: "border-orange-400 bg-orange-50 text-orange-700", ok: "border-stone-200"};
+  $("products").innerHTML = found.map(g => {
+    const worst = g.items.some(p => level(p) === "out") ? "!border-red-400" : g.items.some(p => level(p) === "low") ? "!border-orange-400" : "";
+    const prices = [...new Set(g.items.filter(p => p.unit_price != null).map(p => Number(p.unit_price)))].sort((a, b) => a - b);
+    const colours = [...new Set(g.items.map(p => p.color))];
+    const b = (act, label, cls = "btn-light") => `<button class="${cls} flex-1" data-act="${act}" data-key="${esc(g.key)}">${label}</button>`;
+    return `<article class="card ${worst}">
+      <div class="flex gap-3">
+        ${picture(g.items.find(p => p.photo_id)?.photo_id, "size-20 shrink-0")}
+        <div class="min-w-0 flex-1">
+          <h3 class="font-bold break-words">${esc(g.name)}</h3>
+          <p class="text-xs text-stone-500">${esc([g.items[0].sku, g.items[0].category].filter(Boolean).join(" · "))}</p>
+          <p class="text-sm">${prices.length ? money(prices[0]) + (prices.length > 1 ? " – " + money(prices.at(-1)) : "") : ""}</p>
         </div>
-        <div class="text-right"><p class="text-3xl font-bold">${p.quantity}</p><p class="text-xs text-stone-500">alert below ${p.threshold}</p></div>
+        <div class="text-right"><p class="text-3xl font-bold">${total(g.items, p => p.quantity)}</p><p class="text-xs text-stone-500">in stock</p></div>
       </div>
-      <div class="mt-3 flex gap-2 empty:hidden">${[
-        can("sell") ? b("one", "−1", "btn-dark", !p.quantity) + b("out", admin ? "− Deduct" : "Used / Sold", "btn-light", !p.quantity) : "",
-        can("restock") ? b("restock", "+ Restock") : ""].join("")}</div>
-      <div class="mt-2 flex gap-2 empty:hidden">${[
-        can("edit") || can("price") ? b("edit", can("edit") ? "Edit" : "Change price") : "",
-        can("delete") ? b("delete", "Delete", "btn-light text-red-600") : ""].join("")}</div>
+      ${colours.map(c => { const rows = g.items.filter(p => p.color === c); return `<div class="mt-2 flex flex-wrap items-center gap-1.5">
+        ${c ? `<span class="mr-1 text-xs font-bold">${esc(c)}</span>` : ""}
+        ${rows.map(p => `<span class="rounded-lg border px-2 py-1 text-xs ${chip[level(p)]}">${esc(p.size || "Qty")} <b>${p.quantity}</b></span>`).join("")}</div>`; }).join("")}
+      <div class="mt-3 flex gap-2 empty:hidden">${[can("sell") ? b("sell", "Sell", "btn-dark") : "", can("restock") ? b("restock", "+ Restock") : ""].join("")}</div>
+      <div class="mt-2 flex gap-2 empty:hidden">${[can("add") ? b("variant", "+ Size / colour") : "",
+        can("edit") || can("price") ? b("edit", "Edit") : "", can("delete") ? b("delete", "Delete", "btn-light text-red-600") : ""].join("")}</div>
     </article>`;
-  }).join("") || `<p class="text-sm text-stone-500">${all.length ? "Nothing matches your search." : "No products yet."}</p>`;
+  }).join("") || empty(all.length ? "Nothing matches your search." : "No products yet. Tap + Add stock.");
 }
 
 /* ---------------- REPORT, SALES, HISTORY ---------------- */
-const WORDS = {add: "Added product", restock: "Restocked", stock_out: "Sold / used", edit: "Edited", delete: "Deleted"};
-
-function demoReport() {
-  const d = demoRead(), s = demoSessions.get(token), me = d.users.find(u => u.id === s?.id);
-  if (!me) return {error: "Please log in again.", auth: true};
-  const may = k => me.role === "admin" || (me.perms || DEFAULT_PERMS).includes(k), see = may("seeprice") || may("price");
-  const sum = (id, test) => d.logs.filter(l => l.product_id === id && test(l)).reduce((n, l) => n + l.quantity_change, 0);
-  return {
-    stock: [...d.products].sort((a, b) => a.name.localeCompare(b.name)).map(p => ({name: p.name, sku: p.sku, category: p.category,
-      available: p.quantity, unit_price: see ? p.unit_price : null,
-      received: p.quantity - sum(p.id, l => l.action === "stock_out"), sold: -sum(p.id, l => l.action === "stock_out")})),
-    logs: d.logs.filter(l => may("history") || l.user_id === me.id)
-      .map(l => ({...l, unit_price: see ? l.unit_price : null, note: see ? l.note : (l.note || "").replace(/(, )?unit_price: .*$/, "")}))
-  };
-}
-
 async function loadReport() {
   const s = session, key = lastJson;
   reportKey = key;
   try {
-    let res;
-    if (DEMO) res = demoReport();
-    else {
-      const {data, error} = await db.rpc("sl_report", {p_token: token});
-      if (error) throw new Error(error.message);
-      res = data;
-    }
+    const res = await rpc("sl_report", {p_token: token});
     if (s !== session) return;
-    if (res.error) return logout(res.error);
     report = res; renderReports();
-  } catch { if (s === session) { reportKey = ""; toast("Could not load the report. Check your internet."); } }
+  } catch (e) { if (s !== session) return; if (e.auth) return logout(e.message); reportKey = ""; toast("Could not load the report. Check your internet."); }
 }
-
-const canSeePrice = () => can("seeprice") || can("price");
 function inPeriod(l, period) {
   if (period === "all") return true;
   const d = new Date(l.created_at), now = new Date();
   return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && (period === "month" || d.getDate() === now.getDate());
 }
-const rowsFor = kind => report.logs.filter(l => (kind !== "sales" || l.action === "stock_out") && inPeriod(l, $(kind + "Period").value));
-const tile = (label, n, cls = "") => `<div class="card !p-3"><p class="text-xs text-stone-500">${label}</p><p class="text-xl font-bold ${cls}">${n}</p></div>`;
-const total = (list, fn) => list.reduce((n, x) => n + fn(x), 0);
-const empty = text => `<p class="text-sm text-stone-500">${text}</p>`;
+const rowsFor = kind => report.logs.filter(l => (kind !== "sales" || (l.action === "stock_out" && !l.voided_by)) && inPeriod(l, $(kind + "Period").value));
 
 function renderReports() {
   if (!state) return;
@@ -484,13 +386,12 @@ function renderReports() {
   $("logTitle").textContent = can("history") ? "History" : "My history";
   if (!report) { for (const id of ["stockTable","salesList","logs"]) $(id).innerHTML = empty("Loading…"); return; }
   const see = canSeePrice(), st = report.stock;
-
   $("totals").innerHTML = tile("Total stock received", total(st, p => p.received)) + tile("Sold / used", total(st, p => p.sold))
     + tile("Available to sell", total(st, p => p.available), "text-green-700")
-    + (see ? tile("Value of available", money(total(st, p => p.available * (p.unit_price || 0)))) : tile("Products", st.length));
+    + (see ? tile("Value of available", money(total(st, p => p.available * (p.unit_price || 0)))) : tile("Sizes and colours", st.length));
   $("stockTable").innerHTML = st.map(p => `<div class="card !p-3">
       <div class="flex justify-between gap-2"><p class="font-bold break-words">${esc(p.name)}</p>${see ? `<p class="text-sm">${money(p.unit_price)}</p>` : ""}</div>
-      <p class="text-xs text-stone-500">${esc([p.sku, p.category].filter(Boolean).join(" · "))}</p>
+      <p class="text-xs text-stone-500">${esc([vName(p), p.sku, p.category].filter(Boolean).join(" · "))}</p>
       <div class="mt-2 grid grid-cols-3 text-center">
         <div><p class="text-lg font-bold">${p.received}</p><p class="text-xs text-stone-500">Total</p></div>
         <div><p class="text-lg font-bold">${p.sold}</p><p class="text-xs text-stone-500">Sold / used</p></div>
@@ -500,18 +401,27 @@ function renderReports() {
   const sales = rowsFor("sales");
   $("salesTotals").innerHTML = tile("Pieces sold / used", -total(sales, l => l.quantity_change))
     + (see ? tile("Amount", money(-total(sales, l => l.quantity_change * (l.unit_price || 0)))) : tile("Records", sales.length));
+  const small = (act, l, label, cls = "") => `<button class="btn-light !px-3 !py-1.5 ${cls}" data-act="${act}" data-id="${l.id}">${label}</button>`;
   for (const kind of ["sales","history"]) {
     const list = kind === "sales" ? sales : rowsFor("history"), sale = kind === "sales";
-    $(sale ? "salesList" : "logs").innerHTML = list.slice(0, shown[kind]).map(l => `<div class="card !p-3 flex items-center justify-between gap-3">
-      <div class="min-w-0">
-        <p class="text-sm">${sale ? "" : `<b>${WORDS[l.action] || esc(l.action)}</b> · `}<span class="${sale ? "font-bold" : ""}">${esc(l.product_name)}</span></p>
-        <p class="text-xs text-stone-500">${esc(l.user_name)} · ${new Date(l.created_at).toLocaleString()}</p>
-        ${!sale && l.note ? `<p class="text-xs break-words text-stone-500">${esc(l.note)}</p>` : ""}
+    $(sale ? "salesList" : "logs").innerHTML = list.slice(0, shown[kind]).map(l => {
+      const item = [l.product_name, l.color, l.size].filter(Boolean).join(" · ");
+      const buttons = !can("records") ? "" : l.voided_by ? (isAdmin() ? small("erase", l, "Remove for good", "text-red-600") : "")
+        : (STOCKY.includes(l.action) ? small("recEdit", l, "Edit") : "") + small("recDelete", l, "Delete", "text-red-600");
+      return `<div class="card !p-3 ${l.voided_by ? "bg-stone-100 text-stone-400" : ""}">
+      <div class="flex items-center justify-between gap-3">
+        <div class="min-w-0">
+          <p class="text-sm ${l.voided_by ? "line-through" : ""}">${sale ? `<b>${esc(item)}</b>` : `<b>${WORDS[l.action] || esc(l.action)}</b> · ${esc(item)}`}</p>
+          <p class="text-xs text-stone-500">${esc(l.user_name)} · ${new Date(l.created_at).toLocaleString()}</p>
+          ${!sale && l.note ? `<p class="text-xs break-words text-stone-500">${esc(l.note)}</p>` : ""}
+          ${l.voided_by ? `<p class="text-xs font-bold">Deleted by ${esc(l.voided_by)}</p>` : l.edited_by ? `<p class="text-xs text-stone-500">Edited by ${esc(l.edited_by)}</p>` : ""}
+        </div>
+        <div class="text-right">${sale
+          ? `<p class="font-bold">× ${-l.quantity_change}</p><p class="text-xs text-stone-500">${see && l.unit_price != null ? money(-l.quantity_change * l.unit_price) : ""}</p>`
+          : `<p class="font-bold ${l.voided_by ? "line-through" : l.quantity_change > 0 ? "text-green-700" : l.quantity_change < 0 ? "text-red-600" : "text-stone-400"}">${l.quantity_change > 0 ? "+" : ""}${l.quantity_change}</p><p class="text-xs text-stone-500">${l.voided_by ? "" : "now " + l.quantity_after}</p>`}
+        </div>
       </div>
-      <div class="text-right">${sale
-        ? `<p class="font-bold">× ${-l.quantity_change}</p><p class="text-xs text-stone-500">${see && l.unit_price != null ? money(-l.quantity_change * l.unit_price) : ""}</p>`
-        : `<p class="font-bold ${l.quantity_change > 0 ? "text-green-700" : l.quantity_change < 0 ? "text-red-600" : "text-stone-400"}">${l.quantity_change > 0 ? "+" : ""}${l.quantity_change}</p><p class="text-xs text-stone-500">now ${l.quantity_after}</p>`}
-      </div></div>`).join("") || empty(sale ? "No sales for this period." : "No activity for this period.");
+      ${buttons ? `<div class="mt-2 flex justify-end gap-2">${buttons}</div>` : ""}</div>`; }).join("") || empty(sale ? "No sales for this period." : "No activity for this period.");
     document.querySelector(`[data-more="${kind}"]`).hidden = list.length <= shown[kind];
   }
 }
@@ -529,13 +439,14 @@ function loadXlsx() {
 
 function sheetRows(kind) {
   const see = canSeePrice(), num = v => v == null ? "" : Number(v), when = l => new Date(l.created_at).toLocaleString();
-  if (kind === "report") return report.stock.map(p => ({Product: p.name, SKU: p.sku, Category: p.category,
+  if (kind === "report") return report.stock.map(p => ({Product: p.name, Colour: p.color, Size: p.size, SKU: p.sku, Category: p.category,
     "Total stock received": p.received, "Sold / used": p.sold, "Available to sell": p.available,
     ...(see ? {"Unit price": num(p.unit_price), "Value of available": p.available * (p.unit_price || 0)} : {})}));
-  if (kind === "sales") return rowsFor("sales").map(l => ({"Date and time": when(l), Product: l.product_name, SKU: l.sku, Quantity: -l.quantity_change,
+  if (kind === "sales") return rowsFor("sales").map(l => ({"Date and time": when(l), Product: l.product_name, Colour: l.color, Size: l.size, SKU: l.sku, Quantity: -l.quantity_change,
     ...(see ? {"Unit price": num(l.unit_price), Amount: l.unit_price == null ? "" : -l.quantity_change * l.unit_price} : {}), By: l.user_name}));
-  return rowsFor("history").map(l => ({"Date and time": when(l), Action: WORDS[l.action] || l.action, Product: l.product_name, SKU: l.sku,
-    Change: l.quantity_change, "Stock after": l.quantity_after, By: l.user_name, Details: l.note || ""}));
+  return rowsFor("history").map(l => ({"Date and time": when(l), Action: WORDS[l.action] || l.action, Product: l.product_name, Colour: l.color, Size: l.size, SKU: l.sku,
+    Change: l.quantity_change, "Stock after": l.voided_by ? "" : l.quantity_after, By: l.user_name, Details: l.note || "",
+    Status: l.voided_by ? "Deleted by " + l.voided_by : l.edited_by ? "Edited by " + l.edited_by : ""}));
 }
 
 async function downloadExcel(kind) {
@@ -563,7 +474,7 @@ $("salesPeriod").onchange = $("historyPeriod").onchange = () => { shown = {sales
 /* ---------------- DIALOGS ---------------- */
 let onOk = null, forced = false;
 function ask(title, html, okText, fn, danger = false) {
-  $("modalTitle").textContent = title; $("modalBody").innerHTML = html;
+  $("modalTitle").textContent = title; $("modalBody").onchange = null; $("modalBody").innerHTML = html;
   $("modalOk").textContent = okText; $("modalOk").className = (danger ? "btn-red" : "btn-dark") + " flex-1";
   $("modalError").hidden = true; $("modalCancel").textContent = "Cancel"; forced = false;
   onOk = fn; $("modal").showModal();
@@ -596,42 +507,157 @@ function passwordDialog(first = false) {
     secret("New password", "next", "new-password") + secret("Repeat new password", "again", "new-password"),
     "Save password",
     f => { if (f.next !== f.again) throw new Error("The new passwords do not match.");
-           return write("password", {current: f.current, next: f.next}); });
+           return write(() => api("password", {current: f.current, next: f.next})); });
   if (first) { forced = true; $("modalCancel").textContent = "Log out"; }
 }
 
 const num = v => v.trim() === "" ? -1 : Number(v);   // empty box must not count as 0
 
-function productDialog(p) {
-  const number = 'type="number" min="0" inputmode="numeric"';
-  const details = !p || can("edit"), price = !p || can("price");
-  ask(p ? (details ? "Edit product" : "Change price") : "Add product",
-    (details ? field("Name", "name", p?.name, 'maxlength="100"') + field("SKU", "sku", p?.sku, 'maxlength="50"') +
-      field("Category", "category", p?.category, 'maxlength="50"') +
-      (p ? "" : field("Quantity", "quantity", "", number)) +
-      field("Low-stock alert threshold", "threshold", p?.threshold ?? 5, number) : `<p class="text-sm">${esc(p.name)}</p>`) +
-    (price ? field("Unit price", "unit_price", p?.unit_price ?? "", 'type="number" min="0" step="0.01" inputmode="decimal"') : ""),
-    p ? "Save" : "Add",
-    f => write(p ? "edit" : "add", {id: p?.id, name: f.name ?? "", sku: f.sku ?? "", category: f.category ?? "",
-      quantity: p ? undefined : num(f.quantity), threshold: num(f.threshold ?? ""), unit_price: num(f.unit_price ?? "")}));
+/* ---------------- PHOTOS ---------------- */
+function shrink(file) {
+  return new Promise((ok, fail) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      let size = 640, quality = .72, out = "";
+      do {
+        const k = Math.min(1, size / Math.max(img.width, img.height)), c = document.createElement("canvas");
+        c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+        const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+        out = c.toDataURL("image/jpeg", quality); size *= .8; quality -= .05;
+      } while (out.length > 250000 && size > 150);
+      ok(out);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); fail(new Error("That photo could not be opened. Try a JPG or PNG.")); };
+    img.src = url;
+  });
+}
+const chosenPhoto = async () => { const file = $("photoInput")?.files[0]; return file ? shrink(file) : ""; };
+const photoField = label => `<label class="block text-sm font-medium">${label}<input id="photoInput" class="mt-1" type="file" accept="image/*"></label>`;
+
+/* ---------------- PRODUCT DIALOGS ---------------- */
+const number = 'type="number" min="0" inputmode="numeric"';
+const priceAttrs = 'type="number" min="0" step="0.01" inputmode="decimal"';
+const colourField = value => field("Colour", "color", value, 'maxlength="30" id="colorInput"') +
+  `<div class="!mt-2 flex flex-wrap gap-1.5">${COLORS.map(c => `<button type="button" class="rounded-lg border border-stone-300 px-2 py-1 text-xs" data-colour="${c}">${c}</button>`).join("")}</div>`;
+
+function addDialog(g) {
+  const p = g?.items[0];
+  const box = (label, name) => `<label class="text-center text-xs font-bold">${label}<input class="mt-1 !px-1 text-center" name="${name}" ${number}></label>`;
+  ask(g ? "Add size or colour" : "Add stock",
+    field("Product name", "name", p?.name, 'maxlength="100"') + field("Category", "category", p?.category, 'maxlength="50"') +
+    field("SKU (optional)", "sku", p?.sku, 'maxlength="50"') + colourField("") +
+    `<fieldset><legend class="mb-1 text-sm font-bold">Quantity for each size</legend><p class="mb-2 text-xs text-stone-500">Leave a size empty to skip it.</p>
+      <div class="grid grid-cols-4 gap-2">${SIZES.map(s => box(s, "size_" + s)).join("")}${box("No size", "size_")}</div>
+      <div class="mt-2 grid grid-cols-2 gap-2">${field("Other size", "otherName", "", 'maxlength="20"')}${field("Quantity", "otherQty", "", number)}</div></fieldset>` +
+    field("Selling price", "unit_price", p?.unit_price ?? "", priceAttrs) + field("Low-stock alert below", "threshold", p?.threshold ?? 5, number) +
+    photoField("Photo (optional)"),
+    "Add",
+    async f => {
+      const sizes = [...SIZES, ""].filter(s => f["size_" + s] !== "").map(s => ({size: s, qty: Number(f["size_" + s])}));
+      if (f.otherName.trim() || f.otherQty !== "") {
+        if (!f.otherName.trim()) throw new Error("Type the name of the other size.");
+        sizes.push({size: f.otherName.trim(), qty: num(f.otherQty)});
+      }
+      if (!f.name.trim()) throw new Error("Enter a product name.");
+      if (!sizes.length) throw new Error("Enter a quantity for at least one size.");
+      if (sizes.some(s => !Number.isInteger(s.qty) || s.qty < 0)) throw new Error("Quantities must be whole numbers.");
+      const photo = await chosenPhoto();
+      await write(() => extra("add", {name: f.name, category: f.category, sku: f.sku, color: f.color, sizes, photo,
+        unit_price: num(f.unit_price), threshold: num(f.threshold)}));
+    });
 }
 
-function moveDialog(p, sign) {
-  ask(sign > 0 ? "Restock" : isAdmin() ? "Deduct stock" : "Record used / sold",
-    `<p class="text-sm text-stone-600">${esc(p.name)} · ${p.quantity} in stock</p>` +
-    field("Quantity", "qty", "1", `type="number" min="1" ${sign < 0 ? `max="${p.quantity}"` : ""} inputmode="numeric"`),
-    sign > 0 ? "Add stock" : "Confirm",
-    f => { const q = num(f.qty); if (!Number.isInteger(q) || q < 1) throw new Error("Enter a whole quantity, 1 or more.");
-           return write("move", {id: p.id, delta: sign * q}); });
+function stockDialog(g, sign) {
+  const usable = v => sign > 0 || v.quantity > 0;
+  if (!g.items.some(usable)) return toast("Out of stock.");
+  const colours = [...new Set(g.items.filter(usable).map(v => v.color))];
+  const pill = (name, value, label, checked, off) => `<label class="cursor-pointer"><input type="radio" class="peer sr-only" name="${name}" value="${esc(value)}" ${checked ? "checked" : ""} ${off ? "disabled" : ""}>
+    <span class="block rounded-xl border border-stone-300 px-3 py-2 text-sm peer-checked:border-ink peer-checked:bg-ink peer-checked:text-white peer-disabled:opacity-30">${esc(label)}</span></label>`;
+  ask(sign > 0 ? "Restock " + g.name : "Sell " + g.name,
+    `<div id="pickPhoto" class="flex justify-center"></div>
+     <fieldset><legend class="mb-1 text-sm font-bold">Colour</legend><div class="flex flex-wrap gap-2">${colours.map((c, i) => pill("colour", c, c || "Standard", i === 0)).join("")}</div></fieldset>
+     <fieldset><legend class="mb-1 text-sm font-bold">Size</legend><div id="pickSize" class="flex flex-wrap gap-2"></div></fieldset>
+     <p id="pickInfo" class="text-sm text-stone-600"></p>` + field("Quantity", "qty", "1", 'type="number" min="1" inputmode="numeric"'),
+    sign > 0 ? "Add stock" : "Confirm sale",
+    async f => {
+      const v = g.items.find(x => x.id === f.variant), q = num(f.qty);
+      if (!v) throw new Error("Choose a size.");
+      if (!Number.isInteger(q) || q < 1) throw new Error("Enter a whole quantity, 1 or more.");
+      await write(() => api("move", {id: v.id, delta: sign * q}));
+    });
+  const info = () => {
+    const v = g.items.find(x => x.id === $("modalForm").elements.variant?.value);
+    $("pickInfo").textContent = v ? `${v.quantity} in stock${v.unit_price != null ? " · " + money(v.unit_price) : ""}` : "";
+    $("pickPhoto").innerHTML = v?.photo_id && photos[v.photo_id] ? picture(v.photo_id, "size-32") : "";
+  };
+  const sizes = () => {
+    const colour = $("modalBody").querySelector("[name=colour]:checked").value;
+    const list = g.items.filter(v => v.color === colour), first = list.find(usable);
+    $("pickSize").innerHTML = list.map(v => pill("variant", v.id, `${v.size || "No size"} (${v.quantity})`, v === first, !usable(v))).join("");
+    info();
+  };
+  $("modalBody").onchange = e => { if (e.target.name === "colour") sizes(); if (e.target.name === "variant") info(); };
+  sizes();
+}
+
+const chooser = (g, all) => `<label class="block text-sm font-medium">Which one?<select class="mt-1" name="which" id="which">
+  ${all ? `<option value="all">All sizes and colours (${g.items.length})</option>` : ""}
+  ${g.items.map(v => `<option value="${v.id}">${esc(vName(v))} (${v.quantity})</option>`).join("")}</select></label>`;
+
+function editDialog(g) {
+  const details = can("edit"), price = can("price");
+  const fields = v => (details ? field("Product name", "name", v.name, 'maxlength="100"') + field("Category", "category", v.category, 'maxlength="50"') +
+      field("SKU", "sku", v.sku, 'maxlength="50"') + colourField(v.color) + field("Size", "size", v.size, 'maxlength="20"') +
+      field("Low-stock alert below", "threshold", v.threshold, number) : "") +
+    (price ? field("Selling price", "unit_price", v.unit_price ?? "", priceAttrs) : "") +
+    (details || can("add") ? photoField("New photo (optional)") : "") +
+    (g.items.length > 1 ? `<label class="flex items-center gap-3 text-sm"><input type="checkbox" name="all" class="!size-5 shrink-0 accent-brand" checked>Use the name, category and price for all sizes and colours</label>` : "");
+  ask("Edit " + g.name, chooser(g) + `<div id="editFields" class="space-y-3"></div>`, "Save",
+    async f => {
+      const v = g.items.find(x => x.id === f.which), photo = await chosenPhoto();
+      await write(() => extra("edit", {id: v.id, name: f.name ?? v.name, category: f.category ?? v.category, sku: f.sku ?? v.sku,
+        color: f.color ?? v.color, size: f.size ?? v.size, threshold: f.threshold === undefined ? v.threshold : num(f.threshold),
+        unit_price: f.unit_price === undefined ? (v.unit_price ?? 0) : num(f.unit_price), photo, all: f.all === "on"}));
+    });
+  const fill = () => $("editFields").innerHTML = fields(g.items.find(x => x.id === $("which").value));
+  $("modalBody").onchange = e => { if (e.target.id === "which") fill(); };
+  fill();
+}
+
+function deleteDialog(g) {
+  ask("Delete from " + g.name, chooser(g, g.items.length > 1) + `<p class="text-sm text-stone-600">Sales and history records are kept.</p>`, "Delete",
+    f => { const list = f.which === "all" ? g.items : g.items.filter(v => v.id === f.which);
+           return write(async () => { for (const v of list) await api("delete", {id: v.id}); }); }, true);
+}
+
+/* ---------------- RECORD DIALOGS ---------------- */
+function recordDialog(act, l) {
+  const item = [l.product_name, l.color, l.size].filter(Boolean).join(" · ");
+  const head = `<p class="text-sm text-stone-600">${WORDS[l.action] || esc(l.action)} · ${esc(item)} · ${Math.abs(l.quantity_change)}</p>`;
+  if (act === "recEdit") {
+    const sale = l.action === "stock_out";
+    return ask("Edit record", head + field("Quantity", "qty", Math.abs(l.quantity_change), number) +
+      (sale && canSeePrice() ? field("Price for each piece", "price", l.unit_price ?? "", priceAttrs) : "") +
+      `<p class="text-xs text-stone-500">Stock is corrected to match.</p>`, "Save",
+      f => write(() => extra("record_edit", {id: l.id, qty: num(f.qty), price: f.price ? Number(f.price) : null})));
+  }
+  const erase = act === "erase";
+  ask(erase ? "Remove for good?" : "Delete record?", head + `<p class="text-sm">${erase ? "This cannot be undone."
+      : l.action === "stock_out" ? "The pieces go back into stock." : STOCKY.includes(l.action) ? "These pieces are taken out of stock." : "Stock does not change."}</p>`,
+    erase ? "Remove" : "Delete", () => write(() => extra(erase ? "record_erase" : "record_delete", {id: l.id})), true);
 }
 
 /* ---------------- EVENTS ---------------- */
-document.addEventListener("click", async e => {
+document.addEventListener("click", e => {
   const nav = e.target.closest("[data-tab]");
-  if (nav) { tab = nav.dataset.tab; render(); return; }
+  if (nav) { if (nav.dataset.tab !== tab) reportKey = ""; tab = nav.dataset.tab; if (state) render(); return; }
+  const colour = e.target.closest("[data-colour]");
+  if (colour) { $("colorInput").value = colour.dataset.colour; return; }
   const b = e.target.closest("[data-act]");
   if (!b || !state) return;
-  if (b.dataset.act === "user") {
+  const act = b.dataset.act;
+  if (act === "user") {
     const u = state.users.find(x => String(x.id) === b.dataset.id), self = u.id === state.user.id;
     return ask("Edit account", field("Name", "name", u.name, 'maxlength="40"') +
       field("Username", "username", u.username, 'maxlength="30" autocapitalize="none" autocomplete="off"') +
@@ -639,25 +665,22 @@ document.addEventListener("click", async e => {
       (u.role === "staff" ? `<fieldset><legend class="mb-1 text-sm font-bold">Permissions</legend>` + PERMS.map(([k, label]) =>
         `<label class="flex items-center gap-3 py-1.5 text-sm"><input type="checkbox" name="perm" value="${k}" class="!size-5 shrink-0 accent-brand" ${u.perms.includes(k) ? "checked" : ""}>${label}</label>`).join("") +
         `</fieldset>` : ""), "Save",
-      f => write("user", {id: u.id, name: f.name, username: f.username, password: f.password || "",
-        perms: [...document.querySelectorAll("#modalBody [name=perm]:checked")].map(c => c.value)}));
+      f => { const perms = [...document.querySelectorAll("#modalBody [name=perm]:checked")].map(c => c.value);
+             return write(() => api("user", {id: u.id, name: f.name, username: f.username, password: f.password || "", perms})); });
   }
-  const p = state.products.find(x => x.id === b.dataset.id);
-  if (!p) return;
-  const act = b.dataset.act;
-  if (act === "one") {
-    b.disabled = true;
-    try { await write("move", {id: p.id, delta: -1}); toast(`−1 ${p.name}`); }
-    catch (err) { toast(err.message); }
-    b.disabled = false;
+  if (["recEdit","recDelete","erase"].includes(act)) {
+    const l = report?.logs.find(x => String(x.id) === b.dataset.id);
+    return l && recordDialog(act, l);
   }
-  if (act === "out") moveDialog(p, -1);
-  if (act === "restock") moveDialog(p, 1);
-  if (act === "edit") productDialog(p);
-  if (act === "delete") ask("Delete product?", `<p class="text-sm">${esc(p.name)} (${p.quantity} in stock) will be removed. Its history stays in the log.</p>`,
-    "Delete", () => write("delete", {id: p.id}), true);
+  const g = groups().find(x => x.key === b.dataset.key);
+  if (!g) return;
+  if (act === "sell") stockDialog(g, -1);
+  if (act === "restock") stockDialog(g, 1);
+  if (act === "variant") addDialog(g);
+  if (act === "edit") editDialog(g);
+  if (act === "delete") deleteDialog(g);
 });
-$("addProduct").onclick = () => productDialog();
+$("addProduct").onclick = () => addDialog();
 $("search").oninput = $("category").onchange = $("stockFilter").onchange = () => state && renderProducts();
 $("logout").onclick = () => logout();
 $("changePw").onclick = () => passwordDialog();
@@ -674,13 +697,12 @@ for (const ev of ["pointerdown","keydown"]) addEventListener(ev, () => {
 }, true);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 addEventListener("online", refresh);
-addEventListener("storage", e => { if (DEMO && e.key === DEMO_KEY) refresh(); });
 
-if (!DEMO && window.supabase) db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {auth: {persistSession: false}});
-$("demoHint").hidden = $("demoBar").hidden = !DEMO;
+if (window.supabase) db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {auth: {persistSession: false}});
 
 /* ---------------- INSTALLABLE APP (PWA) ---------------- */
 (function setupPwa() {
+  if (!location.protocol.startsWith("http")) return;   // file previews cannot install apps
   const logo = new Image();
   logo.onload = () => {
     const icon = size => {

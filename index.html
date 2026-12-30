@@ -221,6 +221,40 @@ async function write(change) {
 /* ---------------- LOGIN ---------------- */
 let lastActive = Date.now();
 const IDLE_MS = 15 * 60 * 1000;
+// Keeps this browser tab signed in across a refresh. Closing the tab forgets it.
+const SAVED = "shredline-session";
+function remember() {
+  try { if (token) sessionStorage.setItem(SAVED, JSON.stringify({token, tab, lastActive})); } catch {}
+}
+function forget() { try { sessionStorage.removeItem(SAVED); } catch {} }
+
+function enter(res) {
+  state = res; lastJson = JSON.stringify(res);
+  $("login").hidden = true; $("app").hidden = false; $("syncText").textContent = "Connected";
+  render(); startLive();
+  if (res.user.must_change) passwordDialog(true);
+}
+
+async function resume() {
+  let saved = null;
+  try { saved = JSON.parse(sessionStorage.getItem(SAVED)); } catch {}
+  if (!saved?.token) return;
+  if (Date.now() - saved.lastActive > IDLE_MS) { forget(); $("loginMsg").textContent = "Logged out after 15 minutes without activity."; return; }
+  const s = ++session;
+  token = saved.token; tab = saved.tab || "inventory"; lastActive = saved.lastActive;
+  $("loginBtn").disabled = true; $("loginMsg").textContent = "Opening…";
+  try {
+    const res = await api("load");
+    if (s === session) { $("loginMsg").textContent = ""; enter(res); }
+  } catch (e) {
+    if (s === session) {
+      token = "";
+      if (e.auth) forget();
+      $("loginMsg").textContent = e.auth ? e.message : "No connection. Refresh to try again.";
+    }
+  }
+  $("loginBtn").disabled = false;
+}
 
 $("loginForm").onsubmit = async e => {
   e.preventDefault();
@@ -229,11 +263,9 @@ $("loginForm").onsubmit = async e => {
   $("loginBtn").disabled = true; $("loginMsg").textContent = "";
   try {
     const {token: t, ...res} = await api("login", {username, password});
-    session++; token = t; state = res; lastJson = JSON.stringify(res); tab = "inventory"; lastActive = Date.now();
+    session++; token = t; tab = "inventory"; lastActive = Date.now();
     hidePasswords(); $("password").value = "";
-    $("login").hidden = true; $("app").hidden = false; $("syncText").textContent = "Connected";
-    render(); startLive();
-    if (res.user.must_change) passwordDialog(true);
+    enter(res); remember();
   } catch (err) { $("loginMsg").textContent = err.message; }
   $("loginBtn").disabled = false;
 };
@@ -244,6 +276,7 @@ function hidePasswords() {
 
 function logout(message = "") {
   if (token) api("logout").catch(() => {});          // ends the session on the server too
+  forget();
   session++; token = ""; state = null; lastJson = ""; forced = false; photos = {}; photoBusy = false;
   report = null; reportKey = ""; shown = {sales: 200, history: 200};
   stopLive(); hidePasswords();
@@ -386,16 +419,20 @@ function renderReports() {
   $("logTitle").textContent = can("history") ? "History" : "My history";
   if (!report) { for (const id of ["stockTable","salesList","logs"]) $(id).innerHTML = empty("Loading…"); return; }
   const see = canSeePrice(), st = report.stock;
-  $("totals").innerHTML = tile("Total stock received", total(st, p => p.received)) + tile("Sold / used", total(st, p => p.sold))
-    + tile("Available to sell", total(st, p => p.available), "text-green-700")
-    + (see ? tile("Value of available", money(total(st, p => p.available * (p.unit_price || 0)))) : tile("Sizes and colours", st.length));
+  const sum = fn => total(st, fn), worth = p => p.available * (p.unit_price || 0);
+  const card = (label, pcs, amount, cls = "") => `<div class="card !p-3"><p class="text-xs text-stone-500">${label}</p><p class="text-xl font-bold ${cls}">${pcs} pcs</p>${see ? `<p class="text-sm font-semibold">${money(amount)}</p>` : ""}</div>`;
+  $("totals").innerHTML = card("Total received", sum(p => p.received), sum(p => p.received * (p.unit_price || 0)))
+    + card("Sold / used", sum(p => p.sold), sum(p => p.sold_value || 0))
+    + card("In stock now", sum(p => p.available), sum(worth), "text-green-700")
+    + card("Sold + in stock", sum(p => p.sold + p.available), sum(p => (p.sold_value || 0) + worth(p)))
+    + (see ? `<p class="col-span-full text-xs text-stone-500">Sold uses the real sale prices. Other amounts use today's price.</p>` : "");
   $("stockTable").innerHTML = st.map(p => `<div class="card !p-3">
-      <div class="flex justify-between gap-2"><p class="font-bold break-words">${esc(p.name)}</p>${see ? `<p class="text-sm">${money(p.unit_price)}</p>` : ""}</div>
+      <div class="flex justify-between gap-2"><p class="font-bold break-words">${esc(p.name)}</p>${see ? `<p class="text-sm">${money(p.unit_price)} each</p>` : ""}</div>
       <p class="text-xs text-stone-500">${esc([vName(p), p.sku, p.category].filter(Boolean).join(" · "))}</p>
       <div class="mt-2 grid grid-cols-3 text-center">
-        <div><p class="text-lg font-bold">${p.received}</p><p class="text-xs text-stone-500">Total</p></div>
-        <div><p class="text-lg font-bold">${p.sold}</p><p class="text-xs text-stone-500">Sold / used</p></div>
-        <div><p class="text-lg font-bold ${p.available ? "text-green-700" : "text-red-600"}">${p.available}</p><p class="text-xs text-stone-500">Available</p></div>
+        ${[["Total", p.received, p.received * (p.unit_price || 0), ""], ["Sold / used", p.sold, p.sold_value || 0, ""],
+           ["In stock", p.available, worth(p), p.available ? "text-green-700" : "text-red-600"]].map(([label, pcs, amount, cls]) =>
+          `<div><p class="text-lg font-bold ${cls}">${pcs}</p><p class="text-xs text-stone-500">${label}</p>${see ? `<p class="text-xs font-semibold">${money(amount)}</p>` : ""}</div>`).join("")}
       </div></div>`).join("") || empty("No products yet.");
 
   const sales = rowsFor("sales");
@@ -437,11 +474,18 @@ function loadXlsx() {
   });
 }
 
+// Adds a TOTAL line under the stock sheet (unit prices are not added up)
+function withTotal(rows) {
+  if (!rows.length) return rows;
+  return [...rows, Object.fromEntries(Object.keys(rows[0]).map((k, i) =>
+    [k, i === 0 ? "TOTAL" : /received|Sold|Available|value/.test(k) ? total(rows, r => Number(r[k]) || 0) : ""]))];
+}
+
 function sheetRows(kind) {
   const see = canSeePrice(), num = v => v == null ? "" : Number(v), when = l => new Date(l.created_at).toLocaleString();
-  if (kind === "report") return report.stock.map(p => ({Product: p.name, Colour: p.color, Size: p.size, SKU: p.sku, Category: p.category,
+  if (kind === "report") return withTotal(report.stock.map(p => ({Product: p.name, Colour: p.color, Size: p.size, SKU: p.sku, Category: p.category,
     "Total stock received": p.received, "Sold / used": p.sold, "Available to sell": p.available,
-    ...(see ? {"Unit price": num(p.unit_price), "Value of available": p.available * (p.unit_price || 0)} : {})}));
+    ...(see ? {"Unit price": num(p.unit_price), "Total value": p.received * (p.unit_price || 0), "Sold amount": num(p.sold_value), "In stock value": p.available * (p.unit_price || 0)} : {})})));
   if (kind === "sales") return rowsFor("sales").map(l => ({"Date and time": when(l), Product: l.product_name, Colour: l.color, Size: l.size, SKU: l.sku, Quantity: -l.quantity_change,
     ...(see ? {"Unit price": num(l.unit_price), Amount: l.unit_price == null ? "" : -l.quantity_change * l.unit_price} : {}), By: l.user_name}));
   return rowsFor("history").map(l => ({"Date and time": when(l), Action: WORDS[l.action] || l.action, Product: l.product_name, Colour: l.color, Size: l.size, SKU: l.sku,
@@ -694,11 +738,15 @@ document.addEventListener("click", e => {
 for (const ev of ["pointerdown","keydown"]) addEventListener(ev, () => {
   if (state && Date.now() - lastActive > IDLE_MS) logout("Logged out after 15 minutes without activity.");
   lastActive = Date.now();
+  remember();
 }, true);
+addEventListener("pagehide", remember);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 addEventListener("online", refresh);
 
 if (window.supabase) db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {auth: {persistSession: false}});
+
+resume();
 
 /* ---------------- INSTALLABLE APP (PWA) ---------------- */
 (function setupPwa() {

@@ -73,8 +73,10 @@
 
   <div class="md:flex">
     <nav class="fixed inset-x-0 bottom-0 z-10 flex border-t border-stone-200 bg-white md:sticky md:top-16 md:h-[calc(100vh-4rem)] md:w-56 md:flex-col md:gap-1 md:border-t-0 md:border-r md:p-3" style="padding-bottom:env(safe-area-inset-bottom)">
-      <button class="nav-btn" data-tab="inventory"><span class="text-lg">📦</span>Inventory</button>
-      <button class="nav-btn" data-tab="activity"><span class="text-lg">🧾</span>Activity Log</button>
+      <button class="nav-btn" data-tab="inventory"><span class="text-lg">📦</span>Items</button>
+      <button class="nav-btn" data-tab="report"><span class="text-lg">📊</span>Stock</button>
+      <button class="nav-btn" data-tab="sales"><span class="text-lg">🛒</span>Sales</button>
+      <button class="nav-btn" data-tab="history"><span class="text-lg">🧾</span>History</button>
       <button class="nav-btn" data-tab="settings"><span class="text-lg">⚙️</span>Settings</button>
     </nav>
 
@@ -93,11 +95,35 @@
         <div id="products" class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3"></div>
       </section>
 
-      <!-- ACTIVITY -->
-      <section id="tab-activity" hidden>
-        <h2 id="logTitle" class="mb-3 text-lg font-bold"></h2>
+      <!-- STOCK REPORT -->
+      <section id="tab-report" hidden>
+        <div class="mb-3 flex items-center justify-between gap-2">
+          <h2 class="text-lg font-bold">Stock report</h2>
+          <button class="btn-dark" data-excel="report">⬇ Excel</button>
+        </div>
+        <div id="totals" class="mb-3 grid grid-cols-2 gap-2 md:grid-cols-4"></div>
+        <div id="stockTable" class="space-y-2"></div>
+      </section>
+
+      <!-- SALES and HISTORY -->
+      <section id="tab-sales" hidden>
+        <div class="mb-3 flex items-center gap-2">
+          <h2 id="salesTitle" class="flex-1 text-lg font-bold"></h2>
+          <select id="salesPeriod" class="!w-auto !py-2" aria-label="Period"><option value="all">All time</option><option value="today">Today</option><option value="month">This month</option></select>
+          <button class="btn-dark" data-excel="sales">⬇ Excel</button>
+        </div>
+        <div id="salesTotals" class="mb-3 grid grid-cols-2 gap-2"></div>
+        <div id="salesList" class="space-y-2"></div>
+        <button class="btn-light mt-3 w-full" data-more="sales" hidden>Show older</button>
+      </section>
+      <section id="tab-history" hidden>
+        <div class="mb-3 flex items-center gap-2">
+          <h2 id="logTitle" class="flex-1 text-lg font-bold"></h2>
+          <select id="historyPeriod" class="!w-auto !py-2" aria-label="Period"><option value="all">All time</option><option value="today">Today</option><option value="month">This month</option></select>
+          <button class="btn-dark" data-excel="history">⬇ Excel</button>
+        </div>
         <div id="logs" class="space-y-2"></div>
-        <button id="moreLogs" class="btn-light mt-3 w-full" hidden>Show older entries</button>
+        <button class="btn-light mt-3 w-full" data-more="history" hidden>Show older</button>
       </section>
 
       <!-- SETTINGS -->
@@ -147,7 +173,8 @@ const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 const money = n => CURRENCY + Number(n).toLocaleString(undefined, {maximumFractionDigits: 2});
 
 let db = null, channel = null;
-let token = "", state = null, tab = "inventory", logLimit = 100;
+let token = "", state = null, tab = "inventory", logLimit = 1;
+let report = null, reportKey = "", shown = {sales: 200, history: 200};
 let session = 0, seq = 0, applied = 0, busy = false, lastJson = "";
 
 /* ---------------- DEMO BACKEND (mirrors the SQL rules) ---------------- */
@@ -198,7 +225,8 @@ function demoApi(tok, action, data) {
   const find = id => d.products.find(x => x.id === id) || fail("That product no longer exists.");
   const whole = (v, label) => (Number.isInteger(v) && v >= 0 && v <= 1000000) ? v : fail(label + " must be a whole number, 0 or more.");
   const log = (act, x, change, note = "") => d.logs.unshift({id: Date.now() + Math.random(), user_id: me.id, user_name: me.name,
-    action: act, product_name: x.name, quantity_change: change, quantity_after: act === "delete" ? 0 : x.quantity, note, created_at: new Date().toISOString()});
+    action: act, product_name: x.name, quantity_change: change, quantity_after: act === "delete" ? 0 : x.quantity, note, sku: x.sku, product_id: x.id,
+    unit_price: act === "stock_out" ? x.unit_price : null, created_at: new Date().toISOString()});
   const details = () => {
     const old = action === "edit" ? find(data.id) : null;
     const keep = old && !may("edit"), keepPrice = old && !may("price");
@@ -317,10 +345,12 @@ function hidePasswords() {
 
 function logout(message = "") {
   if (token) api("logout").catch(() => {});          // ends the session on the server too
-  session++; token = ""; state = null; lastJson = ""; logLimit = 100; forced = false;
+  session++; token = ""; state = null; lastJson = ""; forced = false;
+  report = null; reportKey = ""; shown = {sales: 200, history: 200};
   stopLive(); hidePasswords();
   $("modal").close(); $("modalBody").innerHTML = "";
-  for (const id of ["products","logs","team","stats"]) $(id).innerHTML = "";
+  for (const id of ["products","logs","team","stats","totals","stockTable","salesTotals","salesList"]) $(id).innerHTML = "";
+  $("salesPeriod").value = $("historyPeriod").value = "all";
   $("search").value = ""; $("stockFilter").value = ""; $("category").innerHTML = ""; $("password").value = "";
   $("app").hidden = true; $("login").hidden = false; $("loginMsg").textContent = message;
 }
@@ -353,8 +383,9 @@ function render() {
   document.querySelectorAll("[data-admin]").forEach(el => el.hidden = !admin);
   document.querySelectorAll("[data-perm]").forEach(el => el.hidden = !can(el.dataset.perm));
   document.querySelectorAll("[data-tab]").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
-  for (const t of ["inventory","activity","settings"]) $("tab-" + t).hidden = t !== tab;
-  renderProducts(); renderLogs();
+  for (const t of ["inventory","report","sales","history","settings"]) $("tab-" + t).hidden = t !== tab;
+  renderProducts(); renderReports();
+  if (["report","sales","history"].includes(tab) && reportKey !== lastJson) loadReport();
   $("profile").textContent = `${u.name} (@${u.username}) · ${admin ? "Admin: full access" : "Staff: " + permText(u.perms)}`;
   $("team").innerHTML = state.users.map(x => `<div class="flex items-center justify-between py-2">
       <span class="min-w-0 text-sm"><b>${esc(x.name)}</b> <span class="text-stone-500">@${esc(x.username)}</span>
@@ -402,21 +433,132 @@ function renderProducts() {
   }).join("") || `<p class="text-sm text-stone-500">${all.length ? "Nothing matches your search." : "No products yet."}</p>`;
 }
 
-function renderLogs() {
-  const words = {add: "Added product", restock: "Restocked", stock_out: "Stock out", edit: "Edited", delete: "Deleted"};
-  $("logTitle").textContent = can("history") ? "All activity" : "My activity";
-  $("logs").innerHTML = state.logs.map(l => `<div class="card !p-3 flex items-center justify-between gap-3">
-      <div class="min-w-0">
-        <p class="text-sm"><b>${words[l.action] || esc(l.action)}</b> · ${esc(l.product_name)}</p>
-        <p class="text-xs text-stone-500">${esc(l.user_name)} · ${new Date(l.created_at).toLocaleString()}</p>
-        ${l.note ? `<p class="text-xs break-words text-stone-500">${esc(l.note)}</p>` : ""}
-      </div>
-      <div class="text-right">
-        <p class="font-bold ${l.quantity_change > 0 ? "text-green-700" : l.quantity_change < 0 ? "text-red-600" : "text-stone-400"}">${l.quantity_change > 0 ? "+" : ""}${l.quantity_change}</p>
-        <p class="text-xs text-stone-500">now ${l.quantity_after}</p>
-      </div></div>`).join("") || `<p class="text-sm text-stone-500">No activity yet.</p>`;
-  $("moreLogs").hidden = state.logs.length < logLimit || logLimit >= 2000;
+/* ---------------- REPORT, SALES, HISTORY ---------------- */
+const WORDS = {add: "Added product", restock: "Restocked", stock_out: "Sold / used", edit: "Edited", delete: "Deleted"};
+
+function demoReport() {
+  const d = demoRead(), s = demoSessions.get(token), me = d.users.find(u => u.id === s?.id);
+  if (!me) return {error: "Please log in again.", auth: true};
+  const may = k => me.role === "admin" || (me.perms || DEFAULT_PERMS).includes(k), see = may("seeprice") || may("price");
+  const sum = (id, test) => d.logs.filter(l => l.product_id === id && test(l)).reduce((n, l) => n + l.quantity_change, 0);
+  return {
+    stock: [...d.products].sort((a, b) => a.name.localeCompare(b.name)).map(p => ({name: p.name, sku: p.sku, category: p.category,
+      available: p.quantity, unit_price: see ? p.unit_price : null,
+      received: p.quantity - sum(p.id, l => l.action === "stock_out"), sold: -sum(p.id, l => l.action === "stock_out")})),
+    logs: d.logs.filter(l => may("history") || l.user_id === me.id)
+      .map(l => ({...l, unit_price: see ? l.unit_price : null, note: see ? l.note : (l.note || "").replace(/(, )?unit_price: .*$/, "")}))
+  };
 }
+
+async function loadReport() {
+  const s = session, key = lastJson;
+  reportKey = key;
+  try {
+    let res;
+    if (DEMO) res = demoReport();
+    else {
+      const {data, error} = await db.rpc("sl_report", {p_token: token});
+      if (error) throw new Error(error.message);
+      res = data;
+    }
+    if (s !== session) return;
+    if (res.error) return logout(res.error);
+    report = res; renderReports();
+  } catch { if (s === session) { reportKey = ""; toast("Could not load the report. Check your internet."); } }
+}
+
+const canSeePrice = () => can("seeprice") || can("price");
+function inPeriod(l, period) {
+  if (period === "all") return true;
+  const d = new Date(l.created_at), now = new Date();
+  return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && (period === "month" || d.getDate() === now.getDate());
+}
+const rowsFor = kind => report.logs.filter(l => (kind !== "sales" || l.action === "stock_out") && inPeriod(l, $(kind + "Period").value));
+const tile = (label, n, cls = "") => `<div class="card !p-3"><p class="text-xs text-stone-500">${label}</p><p class="text-xl font-bold ${cls}">${n}</p></div>`;
+const total = (list, fn) => list.reduce((n, x) => n + fn(x), 0);
+const empty = text => `<p class="text-sm text-stone-500">${text}</p>`;
+
+function renderReports() {
+  if (!state) return;
+  $("salesTitle").textContent = can("history") ? "Sales" : "My sales";
+  $("logTitle").textContent = can("history") ? "History" : "My history";
+  if (!report) { for (const id of ["stockTable","salesList","logs"]) $(id).innerHTML = empty("Loading…"); return; }
+  const see = canSeePrice(), st = report.stock;
+
+  $("totals").innerHTML = tile("Total stock received", total(st, p => p.received)) + tile("Sold / used", total(st, p => p.sold))
+    + tile("Available to sell", total(st, p => p.available), "text-green-700")
+    + (see ? tile("Value of available", money(total(st, p => p.available * (p.unit_price || 0)))) : tile("Products", st.length));
+  $("stockTable").innerHTML = st.map(p => `<div class="card !p-3">
+      <div class="flex justify-between gap-2"><p class="font-bold break-words">${esc(p.name)}</p>${see ? `<p class="text-sm">${money(p.unit_price)}</p>` : ""}</div>
+      <p class="text-xs text-stone-500">${esc([p.sku, p.category].filter(Boolean).join(" · "))}</p>
+      <div class="mt-2 grid grid-cols-3 text-center">
+        <div><p class="text-lg font-bold">${p.received}</p><p class="text-xs text-stone-500">Total</p></div>
+        <div><p class="text-lg font-bold">${p.sold}</p><p class="text-xs text-stone-500">Sold / used</p></div>
+        <div><p class="text-lg font-bold ${p.available ? "text-green-700" : "text-red-600"}">${p.available}</p><p class="text-xs text-stone-500">Available</p></div>
+      </div></div>`).join("") || empty("No products yet.");
+
+  const sales = rowsFor("sales");
+  $("salesTotals").innerHTML = tile("Pieces sold / used", -total(sales, l => l.quantity_change))
+    + (see ? tile("Amount", money(-total(sales, l => l.quantity_change * (l.unit_price || 0)))) : tile("Records", sales.length));
+  for (const kind of ["sales","history"]) {
+    const list = kind === "sales" ? sales : rowsFor("history"), sale = kind === "sales";
+    $(sale ? "salesList" : "logs").innerHTML = list.slice(0, shown[kind]).map(l => `<div class="card !p-3 flex items-center justify-between gap-3">
+      <div class="min-w-0">
+        <p class="text-sm">${sale ? "" : `<b>${WORDS[l.action] || esc(l.action)}</b> · `}<span class="${sale ? "font-bold" : ""}">${esc(l.product_name)}</span></p>
+        <p class="text-xs text-stone-500">${esc(l.user_name)} · ${new Date(l.created_at).toLocaleString()}</p>
+        ${!sale && l.note ? `<p class="text-xs break-words text-stone-500">${esc(l.note)}</p>` : ""}
+      </div>
+      <div class="text-right">${sale
+        ? `<p class="font-bold">× ${-l.quantity_change}</p><p class="text-xs text-stone-500">${see && l.unit_price != null ? money(-l.quantity_change * l.unit_price) : ""}</p>`
+        : `<p class="font-bold ${l.quantity_change > 0 ? "text-green-700" : l.quantity_change < 0 ? "text-red-600" : "text-stone-400"}">${l.quantity_change > 0 ? "+" : ""}${l.quantity_change}</p><p class="text-xs text-stone-500">now ${l.quantity_after}</p>`}
+      </div></div>`).join("") || empty(sale ? "No sales for this period." : "No activity for this period.");
+    document.querySelector(`[data-more="${kind}"]`).hidden = list.length <= shown[kind];
+  }
+}
+
+/* ---------------- EXCEL ---------------- */
+let xlsxLoading = null;
+function loadXlsx() {
+  return xlsxLoading ||= new Promise((ok, fail) => {
+    const sc = document.createElement("script");
+    sc.src = "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"; sc.crossOrigin = "anonymous";
+    sc.onload = ok; sc.onerror = () => { xlsxLoading = null; sc.remove(); fail(); };
+    document.head.append(sc);
+  });
+}
+
+function sheetRows(kind) {
+  const see = canSeePrice(), num = v => v == null ? "" : Number(v), when = l => new Date(l.created_at).toLocaleString();
+  if (kind === "report") return report.stock.map(p => ({Product: p.name, SKU: p.sku, Category: p.category,
+    "Total stock received": p.received, "Sold / used": p.sold, "Available to sell": p.available,
+    ...(see ? {"Unit price": num(p.unit_price), "Value of available": p.available * (p.unit_price || 0)} : {})}));
+  if (kind === "sales") return rowsFor("sales").map(l => ({"Date and time": when(l), Product: l.product_name, SKU: l.sku, Quantity: -l.quantity_change,
+    ...(see ? {"Unit price": num(l.unit_price), Amount: l.unit_price == null ? "" : -l.quantity_change * l.unit_price} : {}), By: l.user_name}));
+  return rowsFor("history").map(l => ({"Date and time": when(l), Action: WORDS[l.action] || l.action, Product: l.product_name, SKU: l.sku,
+    Change: l.quantity_change, "Stock after": l.quantity_after, By: l.user_name, Details: l.note || ""}));
+}
+
+async function downloadExcel(kind) {
+  if (!report) return toast("Still loading. Try again.");
+  const rows = sheetRows(kind);
+  if (!rows.length) return toast("Nothing to download yet.");
+  try {
+    await loadXlsx();
+    const ws = XLSX.utils.json_to_sheet(rows), wb = XLSX.utils.book_new();
+    ws["!cols"] = Object.keys(rows[0]).map(k => ({wch: Math.min(40, Math.max(k.length, ...rows.slice(0, 500).map(r => String(r[k]).length)) + 2)}));
+    XLSX.utils.book_append_sheet(wb, ws, {report: "Stock", sales: "Sales", history: "History"}[kind]);
+    const d = new Date(), day = [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, "0")).join("-");
+    XLSX.writeFile(wb, `shredline-${kind === "report" ? "stock" : kind}-${day}.xlsx`);
+    toast("Excel file downloaded");
+  } catch { toast("Could not create the Excel file. Check your internet."); }
+}
+
+document.addEventListener("click", e => {
+  const x = e.target.closest("[data-excel]"), m = e.target.closest("[data-more]");
+  if (x && state) downloadExcel(x.dataset.excel);
+  if (m && state) { shown[m.dataset.more] += 200; renderReports(); }
+});
+$("salesPeriod").onchange = $("historyPeriod").onchange = () => { shown = {sales: 200, history: 200}; renderReports(); };
 
 /* ---------------- DIALOGS ---------------- */
 let onOk = null, forced = false;
@@ -517,7 +659,6 @@ document.addEventListener("click", async e => {
 });
 $("addProduct").onclick = () => productDialog();
 $("search").oninput = $("category").onchange = $("stockFilter").onchange = () => state && renderProducts();
-$("moreLogs").onclick = () => { logLimit += 200; refresh(); };
 $("logout").onclick = () => logout();
 $("changePw").onclick = () => passwordDialog();
 document.addEventListener("click", e => {

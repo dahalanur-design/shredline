@@ -437,7 +437,8 @@ function renderReports() {
 
   const sales = rowsFor("sales");
   $("salesTotals").innerHTML = tile("Pieces sold / used", -total(sales, l => l.quantity_change))
-    + (see ? tile("Amount", money(-total(sales, l => l.quantity_change * (l.unit_price || 0)))) : tile("Records", sales.length));
+    + (see ? tile("Amount", money(total(sales, l => Number(l.amount) || 0)))
+      + Object.entries(PAY).map(([k, v]) => tile(v, money(total(sales.filter(l => l.payment === k), l => Number(l.amount) || 0)))).join("") : tile("Records", sales.length));
   const small = (act, l, label, cls = "") => `<button class="btn-light !px-3 !py-1.5 ${cls}" data-act="${act}" data-id="${l.id}">${label}</button>`;
   for (const kind of ["sales","history"]) {
     const list = kind === "sales" ? sales : rowsFor("history"), sale = kind === "sales";
@@ -450,11 +451,12 @@ function renderReports() {
         <div class="min-w-0">
           <p class="text-sm ${l.voided_by ? "line-through" : ""}">${sale ? `<b>${esc(item)}</b>` : `<b>${WORDS[l.action] || esc(l.action)}</b> · ${esc(item)}`}</p>
           <p class="text-xs text-stone-500">${esc(l.user_name)} · ${new Date(l.created_at).toLocaleString()}</p>
+          ${l.buyer ? `<p class="text-xs break-words text-stone-600">${esc(l.buyer)} · Order ${esc(l.order_id)} · ${PAY[l.payment]}</p>` : ""}
           ${!sale && l.note ? `<p class="text-xs break-words text-stone-500">${esc(l.note)}</p>` : ""}
           ${l.voided_by ? `<p class="text-xs font-bold">Deleted by ${esc(l.voided_by)}</p>` : l.edited_by ? `<p class="text-xs text-stone-500">Edited by ${esc(l.edited_by)}</p>` : ""}
         </div>
         <div class="text-right">${sale
-          ? `<p class="font-bold">× ${-l.quantity_change}</p><p class="text-xs text-stone-500">${see && l.unit_price != null ? money(-l.quantity_change * l.unit_price) : ""}</p>`
+          ? `<p class="font-bold">× ${-l.quantity_change}</p><p class="text-xs text-stone-500">${see && l.amount != null ? money(l.amount) : ""}</p>`
           : `<p class="font-bold ${l.voided_by ? "line-through" : l.quantity_change > 0 ? "text-green-700" : l.quantity_change < 0 ? "text-red-600" : "text-stone-400"}">${l.quantity_change > 0 ? "+" : ""}${l.quantity_change}</p><p class="text-xs text-stone-500">${l.voided_by ? "" : "now " + l.quantity_after}</p>`}
         </div>
       </div>
@@ -487,9 +489,9 @@ function sheetRows(kind) {
     "Total stock received": p.received, "Sold / used": p.sold, "Available to sell": p.available,
     ...(see ? {"Unit price": num(p.unit_price), "Total value": p.received * (p.unit_price || 0), "Sold amount": num(p.sold_value), "In stock value": p.available * (p.unit_price || 0)} : {})})));
   if (kind === "sales") return rowsFor("sales").map(l => ({"Date and time": when(l), Product: l.product_name, Colour: l.color, Size: l.size, SKU: l.sku, Quantity: -l.quantity_change,
-    ...(see ? {"Unit price": num(l.unit_price), Amount: l.unit_price == null ? "" : -l.quantity_change * l.unit_price} : {}), By: l.user_name}));
+    ...(see ? {"List price": num(l.unit_price), "Selling amount": num(l.amount)} : {}), Buyer: l.buyer || "", "Order ID": l.order_id || "", Payment: PAY[l.payment] || "", By: l.user_name}));
   return rowsFor("history").map(l => ({"Date and time": when(l), Action: WORDS[l.action] || l.action, Product: l.product_name, Colour: l.color, Size: l.size, SKU: l.sku,
-    Change: l.quantity_change, "Stock after": l.voided_by ? "" : l.quantity_after, By: l.user_name, Details: l.note || "",
+    Change: l.quantity_change, Buyer: l.buyer || "", "Order ID": l.order_id || "", Payment: PAY[l.payment] || "", ...(see ? {"Selling amount": num(l.amount)} : {}), "Stock after": l.voided_by ? "" : l.quantity_after, By: l.user_name, Details: l.note || "",
     Status: l.voided_by ? "Deleted by " + l.voided_by : l.edited_by ? "Edited by " + l.edited_by : ""}));
 }
 
@@ -585,13 +587,30 @@ const priceAttrs = 'type="number" min="0" step="0.01" inputmode="decimal"';
 const colourField = value => field("Colour", "color", value, 'maxlength="30" id="colorInput"') +
   `<div class="!mt-2 flex flex-wrap gap-1.5">${COLORS.map(c => `<button type="button" class="rounded-lg border border-stone-300 px-2 py-1 text-xs" data-colour="${c}">${c}</button>`).join("")}</div>`;
 
+const pill = (type, name, value, label, checked, off) => `<label class="cursor-pointer"><input type="${type}" class="peer sr-only" name="${name}" value="${esc(value)}" ${checked ? "checked" : ""} ${off ? "disabled" : ""}>
+  <span class="block rounded-xl border border-stone-300 px-3 py-2 text-sm peer-checked:border-ink peer-checked:bg-ink peer-checked:text-white peer-disabled:opacity-30">${esc(label)}</span></label>`;
+const PAY = {qr: "QR", cod: "Cash on delivery"};
+const buyerFields = l => field("Buyer name", "buyer", l?.buyer ?? "", 'maxlength="60" autocomplete="off"') +
+  field("Order ID", "order_id", l?.order_id ?? "", 'maxlength="40" autocomplete="off" autocapitalize="characters"');
+const moneyFields = (l, see = true) => (see ? field("Selling amount (total)", "amount", l?.amount ?? "", priceAttrs) : "") +
+  `<fieldset><legend class="mb-1 text-sm font-bold">Payment method</legend><div class="flex flex-wrap gap-2">${Object.entries(PAY).map(([k, v]) => pill("radio", "payment", k, v, l?.payment === k)).join("")}</div></fieldset>`;
+function saleDetails(f) {
+  const d = {buyer: (f.buyer || "").trim(), order_id: (f.order_id || "").trim(), payment: f.payment || ""};
+  if (!d.buyer) throw new Error("Enter the buyer name.");
+  if (!d.order_id) throw new Error("Enter the order ID.");
+  if (!d.payment) throw new Error("Choose QR or Cash on delivery.");
+  return d;
+}
+
 function addDialog(g) {
   const p = g?.items[0];
   const box = (label, name) => `<label class="text-center text-xs font-bold">${label}<input class="mt-1 !px-1 text-center" name="${name}" ${number}></label>`;
   ask(g ? "Add size or colour" : "Add stock",
     field("Product name", "name", p?.name, 'maxlength="100"') + field("Category", "category", p?.category, 'maxlength="50"') +
-    field("SKU (optional)", "sku", p?.sku, 'maxlength="50"') + colourField("") +
-    `<fieldset><legend class="mb-1 text-sm font-bold">Quantity for each size</legend><p class="mb-2 text-xs text-stone-500">Leave a size empty to skip it.</p>
+    field("SKU (optional)", "sku", p?.sku, 'maxlength="50"') +
+    `<fieldset><legend class="mb-1 text-sm font-bold">Colours</legend><p class="mb-2 text-xs text-stone-500">Tap all that apply.</p><div class="flex flex-wrap gap-2">${COLORS.map(c => pill("checkbox", "colours", c, c)).join("")}</div></fieldset>` +
+    field("Other colours (separate with commas)", "color", "", 'maxlength="100"') +
+    `<fieldset><legend class="mb-1 text-sm font-bold">Quantity for each size</legend><p class="mb-2 text-xs text-stone-500">Each colour you chose gets these quantities. Leave a size empty to skip it.</p>
       <div class="grid grid-cols-4 gap-2">${SIZES.map(s => box(s, "size_" + s)).join("")}${box("No size", "size_")}</div>
       <div class="mt-2 grid grid-cols-2 gap-2">${field("Other size", "otherName", "", 'maxlength="20"')}${field("Quantity", "otherQty", "", number)}</div></fieldset>` +
     field("Selling price", "unit_price", p?.unit_price ?? "", priceAttrs) + field("Low-stock alert below", "threshold", p?.threshold ?? 5, number) +
@@ -606,8 +625,11 @@ function addDialog(g) {
       if (!f.name.trim()) throw new Error("Enter a product name.");
       if (!sizes.length) throw new Error("Enter a quantity for at least one size.");
       if (sizes.some(s => !Number.isInteger(s.qty) || s.qty < 0)) throw new Error("Quantities must be whole numbers.");
+      const picked = [...document.querySelectorAll("#modalBody [name=colours]:checked")].map(c => c.value);
+      const colors = [...picked, ...f.color.split(",")].map(c => c.trim()).filter((c, i, all) => c && all.findIndex(x => x.trim().toLowerCase() === c.toLowerCase()) === i);
+      if (colors.some(c => c.length > 30)) throw new Error("Each colour must be 30 letters or fewer.");
       const photo = await chosenPhoto();
-      await write(() => extra("add", {name: f.name, category: f.category, sku: f.sku, color: f.color, sizes, photo,
+      await write(() => extra("add", {name: f.name, category: f.category, sku: f.sku, colors, sizes, photo,
         unit_price: num(f.unit_price), threshold: num(f.threshold)}));
     });
 }
@@ -616,19 +638,20 @@ function stockDialog(g, sign) {
   const usable = v => sign > 0 || v.quantity > 0;
   if (!g.items.some(usable)) return toast("Out of stock.");
   const colours = [...new Set(g.items.filter(usable).map(v => v.color))];
-  const pill = (name, value, label, checked, off) => `<label class="cursor-pointer"><input type="radio" class="peer sr-only" name="${name}" value="${esc(value)}" ${checked ? "checked" : ""} ${off ? "disabled" : ""}>
-    <span class="block rounded-xl border border-stone-300 px-3 py-2 text-sm peer-checked:border-ink peer-checked:bg-ink peer-checked:text-white peer-disabled:opacity-30">${esc(label)}</span></label>`;
   ask(sign > 0 ? "Restock " + g.name : "Sell " + g.name,
-    `<div id="pickPhoto" class="flex justify-center"></div>
-     <fieldset><legend class="mb-1 text-sm font-bold">Colour</legend><div class="flex flex-wrap gap-2">${colours.map((c, i) => pill("colour", c, c || "Standard", i === 0)).join("")}</div></fieldset>
+    (sign < 0 ? buyerFields() : "") + `<div id="pickPhoto" class="flex justify-center"></div>
+     <fieldset><legend class="mb-1 text-sm font-bold">Colour</legend><div class="flex flex-wrap gap-2">${colours.map((c, i) => pill("radio", "colour", c, c || "Standard", i === 0)).join("")}</div></fieldset>
      <fieldset><legend class="mb-1 text-sm font-bold">Size</legend><div id="pickSize" class="flex flex-wrap gap-2"></div></fieldset>
-     <p id="pickInfo" class="text-sm text-stone-600"></p>` + field("Quantity", "qty", "1", 'type="number" min="1" inputmode="numeric"'),
+     <p id="pickInfo" class="text-sm text-stone-600"></p>` + field("Quantity", "qty", "1", 'type="number" min="1" inputmode="numeric"') + (sign < 0 ? moneyFields() : ""),
     sign > 0 ? "Add stock" : "Confirm sale",
     async f => {
       const v = g.items.find(x => x.id === f.variant), q = num(f.qty);
       if (!v) throw new Error("Choose a size.");
       if (!Number.isInteger(q) || q < 1) throw new Error("Enter a whole quantity, 1 or more.");
-      await write(() => api("move", {id: v.id, delta: sign * q}));
+      if (sign > 0) return write(() => api("move", {id: v.id, delta: q}));
+      const d = saleDetails(f), amount = num(f.amount);
+      if (!(amount >= 0)) throw new Error("Enter the selling amount.");
+      await write(() => extra("sell", {id: v.id, qty: q, amount, ...d}));
     });
   const info = () => {
     const v = g.items.find(x => x.id === $("modalForm").elements.variant?.value);
@@ -638,7 +661,7 @@ function stockDialog(g, sign) {
   const sizes = () => {
     const colour = $("modalBody").querySelector("[name=colour]:checked").value;
     const list = g.items.filter(v => v.color === colour), first = list.find(usable);
-    $("pickSize").innerHTML = list.map(v => pill("variant", v.id, `${v.size || "No size"} (${v.quantity})`, v === first, !usable(v))).join("");
+    $("pickSize").innerHTML = list.map(v => pill("radio", "variant", v.id, `${v.size || "No size"} (${v.quantity})`, v === first, !usable(v))).join("");
     info();
   };
   $("modalBody").onchange = e => { if (e.target.name === "colour") sizes(); if (e.target.name === "variant") info(); };
@@ -682,9 +705,10 @@ function recordDialog(act, l) {
   if (act === "recEdit") {
     const sale = l.action === "stock_out";
     return ask("Edit record", head + field("Quantity", "qty", Math.abs(l.quantity_change), number) +
-      (sale && canSeePrice() ? field("Price for each piece", "price", l.unit_price ?? "", priceAttrs) : "") +
+      (sale ? buyerFields(l) + moneyFields(l, canSeePrice()) : "") +
       `<p class="text-xs text-stone-500">Stock is corrected to match.</p>`, "Save",
-      f => write(() => extra("record_edit", {id: l.id, qty: num(f.qty), price: f.price ? Number(f.price) : null})));
+      f => { const d = sale ? saleDetails(f) : {}, amount = f.amount ? Number(f.amount) : null;
+             return write(() => extra("record_edit", {id: l.id, qty: num(f.qty), amount, ...d})); });
   }
   const erase = act === "erase";
   ask(erase ? "Remove for good?" : "Delete record?", head + `<p class="text-sm">${erase ? "This cannot be undone."
